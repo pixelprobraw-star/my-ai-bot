@@ -4,36 +4,91 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Prepare
+      - name: Create Clean App
         run: |
           mkdir -p app/src/main/java/com/example/aigamebot app/src/main/res/xml
-          echo 'pluginManagement{repositories{google();mavenCentral();gradlePluginPortal()}}' > settings.gradle
-          echo 'dependencyResolutionManagement{repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS);repositories{google();mavenCentral()}}' >> settings.gradle
-          echo 'include ":app"' >> settings.gradle
-          echo 'plugins{id "com.android.application" version "8.2.2" apply false;id "org.jetbrains.kotlin.android" version "1.9.22" apply false}' > build.gradle
-          echo 'org.gradle.jvmargs=-Xmx2048m' > gradle.properties
-          echo 'android.useAndroidX=true' >> gradle.properties
-          echo 'plugins{id "com.android.application";id "org.jetbrains.kotlin.android"}' > app/build.gradle
-          echo 'android{namespace "com.example.aigamebot";compileSdk 34;defaultConfig{applicationId "com.example.aigamebot";minSdk 30;targetSdk 34;versionCode 1;versionName "1.0"};compileOptions{sourceCompatibility JavaVersion.VERSION_17;targetCompatibility JavaVersion.VERSION_17};kotlinOptions{jvmTarget="17"}}' >> app/build.gradle
-          echo 'dependencies{implementation "androidx.core:core-ktx:1.12.0";implementation "androidx.appcompat:appcompat:1.6.1";implementation "com.squareup.okhttp3:okhttp:4.12.0"}' >> app/build.gradle
-          echo '<?xml version="1.0" encoding="utf-8"?>' > app/src/main/AndroidManifest.xml
-          echo '<manifest xmlns:android="http://android.com">' >> app/src/main/AndroidManifest.xml
-          echo '<uses-permission android:name="android.permission.INTERNET"/>' >> app/src/main/AndroidManifest.xml
-          echo '<application android:label="AI Game Bot" android:theme="@style/Theme.AppCompat.Light.DarkActionBar">' >> app/src/main/AndroidManifest.xml
-          echo '<activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>' >> app/src/main/AndroidManifest.xml
-          echo '<service android:name=".BotService" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true"><intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter><meta-data android:name="android.accessibilityservice" android:resource="@xml/cfg"/></service>' >> app/src/main/AndroidManifest.xml
-          echo '</application></manifest>' >> app/src/main/AndroidManifest.xml
-          echo '<?xml version="1.0" encoding="utf-8"?><accessibility-service xmlns:android="http://android.com" android:accessibilityEventTypes="typeAllMask" android:accessibilityFeedbackType="feedbackGeneric" android:canPerformGestures="true" android:canTakeScreenshot="true" android:notificationTimeout="100"/>' > app/src/main/res/xml/cfg.xml
-      - name: Kotlin
-        run: |
-          python3 -c '
-          open("app/src/main/java/com/example/aigamebot/MainActivity.kt","w").write("""package com.example.aigamebot
+
+          cat << 'EOF' > settings.gradle
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat << 'EOF' > build.gradle
+          plugins {
+              id 'com.android.application' version '8.2.2' apply false
+              id 'org.jetbrains.kotlin.android' version '1.9.22' apply false
+          }
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m
+          EOF
+
+          cat << 'EOF' > app/build.gradle
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          android {
+              namespace 'com.example.aigamebot'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.example.aigamebot'
+                  minSdk 30
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = '17'
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://android.com">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <application android:label="AI Game Bot" android:theme="@android:style/Theme.Material.Light.DarkActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".BotService" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService"/>
+                      </intent-filter>
+                      <meta-data android:name="android.accessibilityservice" android:resource="@xml/cfg"/>
+                  </service>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/xml/cfg.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://android.com"
+              android:accessibilityEventTypes="typeAllMask"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:canPerformGestures="true"
+              android:canTakeScreenshot="true"
+              android:notificationTimeout="100"/>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/example/aigamebot/MainActivity.kt
+          package com.example.aigamebot
+          import android.app.Activity
           import android.content.Intent
           import android.os.Bundle
           import android.provider.Settings
           import android.widget.*
-          import androidx.appcompat.app.AppCompatActivity
-          class MainActivity : AppCompatActivity() {
+          class MainActivity : Activity() {
               override fun onCreate(s: Bundle?) {
                   super.onCreate(s)
                   val l = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(50, 80, 50, 50) }
@@ -43,22 +98,23 @@ jobs:
                   val b2 = Button(this).apply { text = "Accessibility Settings"; setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } }
                   l.addView(k); l.addView(t); l.addView(b1); l.addView(b2); setContentView(l)
               }
-          }""")
-          open("app/src/main/java/com/example/aigamebot/BotService.kt","w").write("""package com.example.aigamebot
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/example/aigamebot/BotService.kt
+          package com.example.aigamebot
           import android.accessibilityservice.*
           import android.graphics.*
           import android.os.*
           import android.util.Base64
           import android.view.Display
           import android.view.accessibility.AccessibilityEvent
-          import okhttp3.*
-          import okhttp3.MediaType.Companion.toMediaType
-          import okhttp3.RequestBody.Companion.toRequestBody
           import org.json.*
-          import java.io.*
+          import java.io.ByteArrayOutputStream
+          import java.net.HttpURLConnection
+          import java.net.URL
           class BotService : AccessibilityService() {
               companion object { var apiKey = ""; var currentTask = "Open Yandex Games and play" }
-              private val client = OkHttpClient()
               private val handler = Handler(Looper.getMainLooper())
               private var running = false
               override fun onServiceConnected() { super.onServiceConnected(); running = true; handler.postDelayed(loop, 2000) }
@@ -74,34 +130,33 @@ jobs:
                       override fun onSuccess(s: ScreenshotResult) {
                           val b = Bitmap.wrapHardwareBuffer(s.hardwareBuffer, s.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false)
                           s.hardwareBuffer.close()
-                          b?.let { ask(it) }
+                          b?.let { Thread { ask(it) }.start() }
                       }
                       override fun onFailure(e: Int) {}
                   })
               }
               private fun ask(bmp: Bitmap) {
-                  val out = ByteArrayOutputStream(); bmp.compress(Bitmap.CompressFormat.JPEG, 50, out)
-                  val img = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                  val p = "Phone agent. Task: " + currentTask + ". Screen " + bmp.width + "x" + bmp.height + ". Return JSON x and y."
-                  val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", p)).put(JSONObject().put("inline_data", JSONObject().put("mime_type", "image/jpeg").put("data", img))))))
-                  val req = Request.Builder().url("https://googleapis.com" + apiKey).post(body.toString().toRequestBody("application/json".toMediaType())).build()
-                  client.newCall(req).enqueue(object : Callback {
-                      override fun onFailure(c: Call, e: IOException) {}
-                      override fun onResponse(c: Call, r: Response) {
-                          try {
-                              val txt = JSONObject(r.body?.string() ?: "").getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
-                              val j = JSONObject("{" + txt.substringAfter("{").substringBefore("}") + "}")
-                              val x = j.getInt("x"); val y = j.getInt("y")
-                              if (x > 0 && y > 0) dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, 0, 100)).build(), null, null)
-                          } catch (_: Exception) {}
-                      }
-                  })
+                  try {
+                      val out = ByteArrayOutputStream(); bmp.compress(Bitmap.CompressFormat.JPEG, 50, out)
+                      val img = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                      val p = "Phone agent. Task: " + currentTask + ". Screen " + bmp.width + "x" + bmp.height + ". Return JSON x and y."
+                      val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", p)).put(JSONObject().put("inline_data", JSONObject().put("mime_type", "image/jpeg").put("data", img))))))
+                      val conn = URL("https://googleapis.com" + apiKey).openConnection() as HttpURLConnection
+                      conn.requestMethod = "POST"; conn.setRequestProperty("Content-Type", "application/json"); conn.doOutput = true
+                      conn.outputStream.use { it.write(body.toString().toByteArray()) }
+                      val resp = conn.inputStream.bufferedReader().readText()
+                      val txt = JSONObject(resp).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
+                      val j = JSONObject("{" + txt.substringAfter("{").substringBefore("}") + "}")
+                      val x = j.getInt("x"); val y = j.getInt("y")
+                      if (x > 0 && y > 0) dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, 0, 100)).build(), null, null)
+                  } catch (_: Exception) {}
               }
               override fun onAccessibilityEvent(e: AccessibilityEvent?) {}
               override fun onInterrupt() { running = false }
               override fun onDestroy() { running = false; super.onDestroy() }
-          }""")
-          '
+          }
+          EOF
+
       - uses: actions/setup-java@v4
         with: { java-version: '17', distribution: 'temurin' }
       - uses: gradle/actions/setup-gradle@v4
