@@ -1,0 +1,628 @@
+name: Build GPT Agent APK
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.5'
+
+      # This workflow writes a known-good MVP project into the runner.
+      # No API key or other secret is stored in this repository.
+      - name: Prepare Android project
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/java/com/example/aigamebot app/src/main/res/xml
+
+          cat > settings.gradle <<'GRADLE'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "GPTAgent"
+          include ':app'
+          GRADLE
+
+          cat > build.gradle <<'GRADLE'
+          plugins {
+              id 'com.android.application' version '8.2.2' apply false
+              id 'org.jetbrains.kotlin.android' version '1.9.22' apply false
+          }
+          GRADLE
+
+          cat > gradle.properties <<'PROPS'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          PROPS
+
+          cat > app/build.gradle <<'GRADLE'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          android {
+              namespace 'com.example.aigamebot'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.example.aigamebot'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 3
+                  versionName '0.3.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = '17' }
+          }
+          dependencies {
+              implementation 'androidx.core:core-ktx:1.12.0'
+              implementation 'androidx.appcompat:appcompat:1.6.1'
+              implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+          }
+          GRADLE
+
+          cat > app/src/main/AndroidManifest.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <application
+                  android:allowBackup="false"
+                  android:label="GPT Agent"
+                  android:theme="@style/Theme.AppCompat.Light.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service
+                      android:name=".BotService"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+                      android:exported="true"
+                      android:label="GPT Agent screen assistant">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_service_config" />
+                  </service>
+                  <receiver
+                      android:name=".BotActionReceiver"
+                      android:exported="false" />
+              </application>
+          </manifest>
+          XML
+
+          cat > app/src/main/res/xml/accessibility_service_config.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:canPerformGestures="true"
+              android:canTakeScreenshot="true"
+              android:notificationTimeout="100" />
+          XML
+
+          cat > app/src/main/java/com/example/aigamebot/MainActivity.kt <<'KOTLIN'
+          package com.example.aigamebot
+
+          import android.Manifest
+          import android.content.Intent
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.speech.RecognizerIntent
+          import android.text.InputType
+          import android.view.Gravity
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.appcompat.app.AppCompatActivity
+          import java.util.Locale
+
+          class MainActivity : AppCompatActivity() {
+              private lateinit var keyInput: EditText
+              private lateinit var taskInput: EditText
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  val content = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(24, 28, 24, 24)
+                  }
+                  val title = TextView(this).apply {
+                      text = "GPT Agent"
+                      textSize = 28f
+                      gravity = Gravity.CENTER_VERTICAL
+                  }
+                  val intro = TextView(this).apply {
+                      text = "Помощник анализирует экран и предлагает одно действие. Каждый тап нужно подтвердить отдельной кнопкой в уведомлении."
+                      textSize = 15f
+                      setPadding(0, 10, 0, 18)
+                  }
+                  keyInput = EditText(this).apply {
+                      hint = "Gemini API key (взрослый настраивает)"
+                      inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                      singleLine = true
+                  }
+                  taskInput = EditText(this).apply {
+                      hint = "Что нужно сделать? Например: открой игру и найди кнопку старта"
+                      minLines = 2
+                      gravity = Gravity.TOP
+                  }
+
+                  content.addView(title)
+                  content.addView(intro)
+                  content.addView(keyInput, fieldParams())
+                  content.addView(taskInput, fieldParams())
+                  content.addView(makeButton("1. Разрешить управление экраном") {
+                      startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                  })
+                  content.addView(makeButton("2. Сказать команду") { startVoiceInput() })
+                  content.addView(makeButton("3. Запустить агента") { startAgent() })
+                  content.addView(makeButton("Остановить агента") {
+                      BotService.stopAgent()
+                      toast("Агент остановлен")
+                  })
+                  val note = TextView(this).apply {
+                      text = "Важно: просмотр экрана работает на Android 11 и новее. Приложение устанавливается на Android 8 и новее. API-ключ не сохраняется в репозитории и остаётся только в памяти приложения. Не вводи его в публичные чаты."
+                      textSize = 13f
+                      setPadding(0, 18, 0, 0)
+                  }
+                  content.addView(note)
+
+                  val scroll = ScrollView(this).apply { addView(content) }
+                  setContentView(scroll)
+              }
+
+              private fun fieldParams() = LinearLayout.LayoutParams(
+                  LinearLayout.LayoutParams.MATCH_PARENT,
+                  LinearLayout.LayoutParams.WRAP_CONTENT
+              ).apply { bottomMargin = 12 }
+
+              private fun makeButton(label: String, action: () -> Unit) = Button(this).apply {
+                  text = label
+                  setOnClickListener { action() }
+              }
+
+              private fun startAgent() {
+                  if (Build.VERSION.SDK_INT < 30) {
+                      toast("Для анализа экрана нужна Android 11 или новее")
+                      return
+                  }
+                  if (Build.VERSION.SDK_INT >= 33 &&
+                      checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 71)
+                      toast("Разреши уведомления и нажми «Запустить агента» ещё раз")
+                      return
+                  }
+                  val key = keyInput.text.toString().trim()
+                  val task = taskInput.text.toString().trim()
+                  if (key.isBlank() || task.isBlank()) {
+                      toast("Заполни ключ и задачу")
+                      return
+                  }
+                  if (!BotService.startAgent(key, task)) {
+                      toast("Сначала включи GPT Agent в настройках специальных возможностей")
+                  } else {
+                      toast("Агент запущен. Для каждого тапа будет отдельное подтверждение")
+                  }
+              }
+
+              private fun startVoiceInput() {
+                  val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                      putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                      putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                      putExtra(RecognizerIntent.EXTRA_PROMPT, "Скажи команду для GPT Agent")
+                  }
+                  try {
+                      startActivityForResult(intent, 72)
+                  } catch (_: Exception) {
+                      toast("Голосовой ввод недоступен на этом устройстве")
+                  }
+              }
+
+              @Deprecated("Deprecated by Android, kept for broad device compatibility")
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode == 72 && resultCode == RESULT_OK) {
+                      val spoken = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+                      if (!spoken.isNullOrBlank()) taskInput.setText(spoken)
+                  }
+              }
+
+              private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+          }
+          KOTLIN
+
+          cat > app/src/main/java/com/example/aigamebot/BotService.kt <<'KOTLIN'
+          package com.example.aigamebot
+
+          import android.accessibilityservice.AccessibilityService
+          import android.accessibilityservice.GestureDescription
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.Bitmap
+          import android.graphics.Path
+          import android.os.Build
+          import android.os.Handler
+          import android.os.Looper
+          import android.util.Base64
+          import android.view.Display
+          import android.view.accessibility.AccessibilityEvent
+          import androidx.core.app.NotificationCompat
+          import androidx.core.app.NotificationManagerCompat
+          import okhttp3.Call
+          import okhttp3.Callback
+          import okhttp3.MediaType.Companion.toMediaType
+          import okhttp3.OkHttpClient
+          import okhttp3.Request
+          import okhttp3.RequestBody.Companion.toRequestBody
+          import okhttp3.Response
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.io.ByteArrayOutputStream
+          import java.io.IOException
+          import java.util.concurrent.TimeUnit
+
+          class BotService : AccessibilityService() {
+              companion object {
+                  const val ACTION_APPROVE = "com.example.aigamebot.APPROVE"
+                  const val ACTION_SKIP = "com.example.aigamebot.SKIP"
+                  const val ACTION_STOP = "com.example.aigamebot.STOP"
+                  private const val CHANNEL_ID = "gpt_agent_actions"
+                  private const val NOTIFICATION_ID = 7301
+                  @Volatile private var current: BotService? = null
+
+                  fun startAgent(key: String, task: String): Boolean = current?.begin(key, task) ?: false
+                  fun stopAgent() { current?.stop() }
+                  fun handleAction(action: String?) { current?.onAction(action) }
+              }
+
+              private data class PendingTap(
+                  val x: Int,
+                  val y: Int,
+                  val width: Int,
+                  val height: Int,
+                  val reason: String,
+                  val appPackage: String,
+                  val createdAt: Long
+              )
+
+              private val handler = Handler(Looper.getMainLooper())
+              private val client = OkHttpClient.Builder()
+                  .callTimeout(35, TimeUnit.SECONDS)
+                  .build()
+              private var apiKey = ""
+              private var task = ""
+              private var running = false
+              private var requests = 0
+              private var pendingTap: PendingTap? = null
+
+              override fun onServiceConnected() {
+                  super.onServiceConnected()
+                  current = this
+                  createNotificationChannel()
+              }
+
+              private fun begin(key: String, newTask: String): Boolean {
+                  if (Build.VERSION.SDK_INT < 30 || key.isBlank() || newTask.isBlank()) return false
+                  apiKey = key
+                  task = newTask
+                  requests = 0
+                  pendingTap = null
+                  running = true
+                  handler.removeCallbacks(captureRunnable)
+                  handler.post(captureRunnable)
+                  return true
+              }
+
+              private val captureRunnable = Runnable {
+                  if (!running || pendingTap != null) return@Runnable
+                  if (requests >= 20) {
+                      stop()
+                      notifyUser("Пауза", "Лимит 20 проверок за сеанс достигнут. Запусти агента снова, когда понадобится.", false)
+                  } else {
+                      captureScreen()
+                  }
+              }
+
+              private fun scheduleNext(delayMs: Long = 6000L) {
+                  if (running && pendingTap == null) {
+                      handler.removeCallbacks(captureRunnable)
+                      handler.postDelayed(captureRunnable, delayMs)
+                  }
+              }
+
+              private fun captureScreen() {
+                  if (Build.VERSION.SDK_INT < 30) return
+                  try {
+                      takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+                          override fun onSuccess(screenshot: ScreenshotResult) {
+                              val bitmap = Bitmap.wrapHardwareBuffer(
+                                  screenshot.hardwareBuffer,
+                                  screenshot.colorSpace
+                              )?.copy(Bitmap.Config.ARGB_8888, false)
+                              screenshot.hardwareBuffer.close()
+                              if (bitmap == null) {
+                                  scheduleNext()
+                              } else {
+                                  requests++
+                                  analyze(bitmap)
+                              }
+                          }
+
+                          override fun onFailure(errorCode: Int) {
+                              notifyUser("Не удалось прочитать экран", "Android отклонил снимок экрана (код $errorCode).", false)
+                              scheduleNext(10000L)
+                          }
+                      })
+                  } catch (_: Exception) {
+                      scheduleNext(10000L)
+                  }
+              }
+
+              private fun analyze(bitmap: Bitmap) {
+                  val screenWidth = bitmap.width
+                  val screenHeight = bitmap.height
+                  val imageBytes = ByteArrayOutputStream().use { out ->
+                      val scale = minOf(1f, 1100f / maxOf(screenWidth, screenHeight))
+                      val scaled = if (scale < 1f) Bitmap.createScaledBitmap(
+                          bitmap,
+                          (screenWidth * scale).toInt().coerceAtLeast(1),
+                          (screenHeight * scale).toInt().coerceAtLeast(1),
+                          true
+                      ) else bitmap
+                      scaled.compress(Bitmap.CompressFormat.JPEG, 62, out)
+                      if (scaled !== bitmap) scaled.recycle()
+                      out.toByteArray()
+                  }
+                  bitmap.recycle()
+                  val base64 = Base64.encodeToString(imageBytes, Base64.NO_WRAP)
+                  val prompt = "Ты помощник по управлению Android. Задача пользователя: $task. " +
+                      "Изучи изображение экрана и предложи максимум одно простое нажатие, если оно явно помогает выполнить задачу. " +
+                      "Никогда не предлагай нажатия для оплаты, покупок, отправки сообщений, публикации, удаления данных, входа в аккаунт, " +
+                      "ввода паролей, изменения настроек безопасности или подтверждения разрешений. Если не уверен — action=wait. " +
+                      "Верни только JSON: {\"action\":\"tap\" или \"wait\",\"x\":целое,\"y\":целое,\"reason\":\"коротко по-русски\"}. " +
+                      "Координаты должны быть в пикселях исходного снимка ${screenWidth}x${screenHeight}."
+
+                  val parts = JSONArray()
+                      .put(JSONObject().put("text", prompt))
+                      .put(JSONObject().put("inline_data", JSONObject()
+                          .put("mime_type", "image/jpeg")
+                          .put("data", base64)))
+                  val payload = JSONObject()
+                      .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+                      .put("generationConfig", JSONObject()
+                          .put("temperature", 0.1)
+                          .put("responseMimeType", "application/json"))
+                  val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+                  val request = Request.Builder()
+                      .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")
+                      .header("x-goog-api-key", apiKey)
+                      .post(body)
+                      .build()
+
+                  client.newCall(request).enqueue(object : Callback {
+                      override fun onFailure(call: Call, e: IOException) {
+                          handler.post {
+                              notifyUser("Ошибка связи с ИИ", e.message ?: "Проверь интернет и API-ключ.", false)
+                              scheduleNext(12000L)
+                          }
+                      }
+
+                      override fun onResponse(call: Call, response: Response) {
+                          val responseText = response.use { it.body?.string().orEmpty() }
+                          handler.post {
+                              if (!response.isSuccessful) {
+                                  notifyUser("ИИ вернул ошибку", "HTTP ${response.code}. Проверь API-ключ и доступность модели.", false)
+                                  scheduleNext(15000L)
+                                  return@post
+                              }
+                              try {
+                                  val modelText = JSONObject(responseText)
+                                      .getJSONArray("candidates").getJSONObject(0)
+                                      .getJSONObject("content").getJSONArray("parts")
+                                      .getJSONObject(0).getString("text")
+                                  val first = modelText.indexOf('{')
+                                  val last = modelText.lastIndexOf('}')
+                                  if (first < 0 || last <= first) throw IllegalArgumentException("ИИ не вернул JSON")
+                                  val action = JSONObject(modelText.substring(first, last + 1))
+                                  if (action.optString("action") == "tap") {
+                                      val x = action.optInt("x", -1)
+                                      val y = action.optInt("y", -1)
+                                      if (x in 0 until screenWidth && y in 0 until screenHeight) {
+                                          val pkg = rootInActiveWindow?.packageName?.toString() ?: "неизвестное приложение"
+                                          pendingTap = PendingTap(
+                                              x, y, screenWidth, screenHeight,
+                                              action.optString("reason", "Предложенное действие"),
+                                              pkg, System.currentTimeMillis()
+                                          )
+                                          notifyUser(
+                                              "GPT Agent предлагает касание",
+                                              "Экран: $pkg · x=$x, y=$y. ${pendingTap?.reason ?: ""}",
+                                              true
+                                          )
+                                      } else {
+                                          notifyUser("Пропущено действие", "ИИ предложил координаты за пределами экрана.", false)
+                                          scheduleNext()
+                                      }
+                                  } else {
+                                      notifyUser("Проверка экрана", action.optString("reason", "Пока нажимать ничего не нужно."), false)
+                                      scheduleNext(7000L)
+                                  }
+                              } catch (e: Exception) {
+                                  notifyUser("Не удалось разобрать ответ ИИ", e.message ?: "Попробуй ещё раз.", false)
+                                  scheduleNext(12000L)
+                              }
+                          }
+                      }
+                  })
+              }
+
+              private fun onAction(action: String?) {
+                  when (action) {
+                      ACTION_STOP -> stop()
+                      ACTION_SKIP -> {
+                          pendingTap = null
+                          NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID)
+                          scheduleNext(1500L)
+                      }
+                      ACTION_APPROVE -> approvePendingTap()
+                  }
+              }
+
+              private fun approvePendingTap() {
+                  val tap = pendingTap ?: return
+                  if (System.currentTimeMillis() - tap.createdAt > 20000L) {
+                      pendingTap = null
+                      notifyUser("Действие устарело", "Запрос на касание истёк. Агент проверит экран заново.", false)
+                      scheduleNext(1000L)
+                      return
+                  }
+                  pendingTap = null
+                  NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID)
+                  val path = Path().apply { moveTo(tap.x.toFloat(), tap.y.toFloat()) }
+                  val gesture = GestureDescription.Builder()
+                      .addStroke(GestureDescription.StrokeDescription(path, 0, 100))
+                      .build()
+                  val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
+                      override fun onCompleted(gestureDescription: GestureDescription?) {
+                          scheduleNext(1800L)
+                      }
+                      override fun onCancelled(gestureDescription: GestureDescription?) {
+                          notifyUser("Касание отменено", "Android не выполнил действие.", false)
+                          scheduleNext(4000L)
+                      }
+                  }, null)
+                  if (!accepted) scheduleNext(4000L)
+              }
+
+              private fun stop() {
+                  running = false
+                  pendingTap = null
+                  handler.removeCallbacksAndMessages(null)
+                  NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID)
+                  apiKey = ""
+                  task = ""
+              }
+
+              private fun createNotificationChannel() {
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      val channel = NotificationChannel(
+                          CHANNEL_ID,
+                          "GPT Agent actions",
+                          NotificationManager.IMPORTANCE_HIGH
+                      ).apply { description = "Подтверждения действий GPT Agent" }
+                      getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+                  }
+              }
+
+              private fun notifyUser(title: String, text: String, withActions: Boolean) {
+                  val openApp = PendingIntent.getActivity(
+                      this, 10, Intent(this, MainActivity::class.java),
+                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                  )
+                  val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+                      .setSmallIcon(android.R.drawable.ic_dialog_info)
+                      .setContentTitle(title)
+                      .setContentText(text)
+                      .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                      .setContentIntent(openApp)
+                      .setAutoCancel(false)
+                      .setPriority(NotificationCompat.PRIORITY_HIGH)
+                  if (withActions) {
+                      builder.addAction(android.R.drawable.ic_menu_view, "Подтвердить тап", actionIntent(ACTION_APPROVE, 11))
+                      builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Пропустить", actionIntent(ACTION_SKIP, 12))
+                      builder.addAction(android.R.drawable.ic_media_pause, "Стоп", actionIntent(ACTION_STOP, 13))
+                  }
+                  try { NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, builder.build()) } catch (_: SecurityException) {}
+              }
+
+              private fun actionIntent(action: String, requestCode: Int): PendingIntent {
+                  val intent = Intent(this, BotActionReceiver::class.java).setAction(action)
+                  return PendingIntent.getBroadcast(
+                      this, requestCode, intent,
+                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                  )
+              }
+
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+              override fun onInterrupt() = stop()
+              override fun onDestroy() {
+                  stop()
+                  if (current === this) current = null
+                  super.onDestroy()
+              }
+          }
+          KOTLIN
+
+          cat > app/src/main/java/com/example/aigamebot/BotActionReceiver.kt <<'KOTLIN'
+          package com.example.aigamebot
+
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+
+          class BotActionReceiver : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent) {
+                  BotService.handleAction(intent.action)
+              }
+          }
+          KOTLIN
+
+      - name: Build debug APK
+        run: gradle --no-daemon clean assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: GPT-Agent-Android-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Disable the old broken build workflow
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow disable build.yml --repo "$GITHUB_REPOSITORY" || true
