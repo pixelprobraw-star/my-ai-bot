@@ -73,8 +73,8 @@ jobs:
                   applicationId 'com.example.aigamebot'
                   minSdk 26
                   targetSdk 34
-                  versionCode 5
-                  versionName '0.5.0'
+                  versionCode 6
+                  versionName '0.6.0'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -151,6 +151,8 @@ jobs:
           import android.widget.EditText
           import android.widget.LinearLayout
           import android.widget.ScrollView
+          import android.widget.Spinner
+          import android.widget.ArrayAdapter
           import android.widget.TextView
           import android.widget.Toast
           import androidx.appcompat.app.AppCompatActivity
@@ -160,6 +162,7 @@ jobs:
               private lateinit var keyInput: EditText
               private lateinit var taskInput: EditText
               private lateinit var autoMode: CheckBox
+              private lateinit var durationInput: Spinner
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
@@ -198,6 +201,12 @@ jobs:
                       isChecked = false
                   }
                   content.addView(autoMode)
+                  content.addView(TextView(this).apply { text = "Длительность автономного режима"; textSize = 14f })
+                  durationInput = Spinner(this).apply {
+                      adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("5", "10"))
+                      setSelection(0)
+                  }
+                  content.addView(durationInput, fieldParams())
                   content.addView(makeButton("1. Разрешить управление экраном") {
                       startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                   })
@@ -245,7 +254,8 @@ jobs:
                       toast("Заполни ключ и задачу")
                       return
                   }
-                  if (!BotService.startAgent(key, task, autoMode.isChecked)) {
+                  val durationMinutes = durationInput.selectedItem.toString().toIntOrNull() ?: 5
+              if (!BotService.startAgent(key, task, autoMode.isChecked, durationMinutes)) {
                       toast("Сначала включи GPT Agent в настройках специальных возможностей")
                   } else {
                       toast("Агент запущен. Для каждого тапа будет отдельное подтверждение")
@@ -320,7 +330,7 @@ jobs:
                   private const val NOTIFICATION_ID = 7301
                   @Volatile private var current: BotService? = null
 
-                  fun startAgent(key: String, task: String, autoMode: Boolean): Boolean = current?.begin(key, task, autoMode) ?: false
+                  fun startAgent(key: String, task: String, autoMode: Boolean, durationMinutes: Int): Boolean = current?.begin(key, task, autoMode, durationMinutes) ?: false
                   fun stopAgent() { current?.stop() }
                   fun handleAction(action: String?) { current?.onAction(action) }
               }
@@ -344,6 +354,8 @@ jobs:
               private var running = false
               private var autoMode = false
               private var sessionStartedAt = 0L
+              private var sessionDurationMs = 5 * 60 * 1000L
+              private var targetPackage: String? = null
               private var requests = 0
               private var pendingTap: PendingTap? = null
 
@@ -353,37 +365,39 @@ jobs:
                   createNotificationChannel()
               }
 
-              private fun begin(key: String, newTask: String, autonomous: Boolean): Boolean {
+              private fun begin(key: String, newTask: String, autonomous: Boolean, durationMinutes: Int): Boolean {
                   if (Build.VERSION.SDK_INT < 30 || key.isBlank() || newTask.isBlank()) return false
                   apiKey = key
                   task = newTask
                   autoMode = autonomous
+                  sessionDurationMs = durationMinutes.coerceIn(5, 10) * 60 * 1000L
+                  targetPackage = null
                   requests = 0
                   pendingTap = null
                   sessionStartedAt = System.currentTimeMillis()
                   running = true
                   handler.removeCallbacksAndMessages(null)
-                  notifyUser("GPT Agent запущен", if (autoMode) "Автономный сеанс до 5 минут. Переключись в нужное приложение. Нажми СТОП, чтобы остановить раньше." else "Ручной режим: каждое нажатие нужно подтвердить.", true)
+                  notifyUser("GPT Agent запущен", if (autoMode) "Автономный сеанс до ${sessionDurationMs / 60000} минут. Открой нужное приложение сейчас. Агент будет работать только в нём. Нажми СТОП для остановки." else "Ручной режим: каждое нажатие нужно подтвердить.", true)
                   handler.postDelayed(captureRunnable, 12000L)
                   handler.postDelayed({
                       if (running) {
                           stop()
                           notifyUser("Сеанс завершён", "Лимит 5 минут достигнут.", false)
                       }
-                  }, 5 * 60 * 1000L)
+                  }, sessionDurationMs)
                   return true
               }
 
               private val captureRunnable = Runnable {
                   if (!running || pendingTap != null) return@Runnable
-                  if (autoMode && System.currentTimeMillis() - sessionStartedAt >= 5 * 60 * 1000L) {
+                  if (autoMode && System.currentTimeMillis() - sessionStartedAt >= sessionDurationMs) {
                       stop()
                       notifyUser("Сеанс завершён", "Лимит 5 минут достигнут.", false)
                       return@Runnable
                   }
-                  if (requests >= 40) {
+                  if (requests >= 80) {
                       stop()
-                      notifyUser("Пауза", "Лимит 20 проверок за сеанс достигнут. Запусти агента снова, когда понадобится.", false)
+                      notifyUser("Пауза", "Лимит 80 проверок за сеанс достигнут. Запусти агента снова, когда понадобится.", false)
                   } else {
                       captureScreen()
                   }
@@ -409,6 +423,22 @@ jobs:
                               if (bitmap == null) {
                                   scheduleNext()
                               } else {
+                                  val activePkg = rootInActiveWindow?.packageName?.toString()
+                                  if (autoMode) {
+                                      if (activePkg.isNullOrBlank() || activePkg == packageName) {
+                                          bitmap.recycle()
+                                          notifyUser("Открой приложение", "Переключись в нужное приложение, затем агент продолжит.", true)
+                                          scheduleNext(2500L)
+                                          return
+                                      }
+                                      if (targetPackage == null) targetPackage = activePkg
+                                      if (activePkg != targetPackage) {
+                                          bitmap.recycle()
+                                          stop()
+                                          notifyUser("Автономный режим остановлен", "Ты вышел из выбранного приложения. Запусти агента заново внутри нужного приложения.", false)
+                                          return
+                                      }
+                                  }
                                   requests++
                                   analyze(bitmap)
                               }
@@ -502,7 +532,7 @@ jobs:
                                               action.optString("reason", "Предложенное действие"),
                                               pkg, System.currentTimeMillis()
                                           )
-                                          if (autoMode && pkg != packageName && pkg != "неизвестное приложение") {
+                                          if (autoMode && pkg == targetPackage && pkg != packageName) {
                                               performTap(pendingTap!!)
                                           } else {
                                               notifyUser(
@@ -555,6 +585,15 @@ jobs:
               }
 
               private fun performTap(tap: PendingTap) {
+                  if (autoMode) {
+                      val currentPackage = rootInActiveWindow?.packageName?.toString()
+                      if (currentPackage != targetPackage || tap.appPackage != targetPackage) {
+                          pendingTap = null
+                          stop()
+                          notifyUser("Касание отменено", "Активное приложение изменилось. Для безопасности агент остановлен.", false)
+                          return
+                      }
+                  }
                   pendingTap = null
                   NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID)
                   val path = Path().apply { moveTo(tap.x.toFloat(), tap.y.toFloat()) }
@@ -563,14 +602,18 @@ jobs:
                       .build()
                   val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
                       override fun onCompleted(gestureDescription: GestureDescription?) {
-                          scheduleNext(1800L)
+                          notifyUser("Касание отправлено", "Android принял жест. Проверяю экран дальше.", false)
+                          scheduleNext(1200L)
                       }
                       override fun onCancelled(gestureDescription: GestureDescription?) {
-                          notifyUser("Касание отменено", "Android не выполнил действие.", false)
+                          notifyUser("Касание не выполнено", "Android отменил жест. Проверь разрешение специальных возможностей.", false)
                           scheduleNext(4000L)
                       }
                   }, null)
-                  if (!accepted) scheduleNext(4000L)
+                  if (!accepted) {
+                      notifyUser("Android не принял касание", "Жест не отправлен. Проверь, включена ли служба GPT Agent.", false)
+                      scheduleNext(4000L)
+                  }
               }
 
               private fun stop() {
