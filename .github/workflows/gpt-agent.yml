@@ -179,7 +179,7 @@ jobs:
                   keyInput = EditText(this).apply {
                       hint = "Gemini API key (взрослый настраивает)"
                       inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                      singleLine = true
+                      isSingleLine = true. 
                   }
                   taskInput = EditText(this).apply {
                       hint = "Что нужно сделать? Например: открой игру и найди кнопку старта"
