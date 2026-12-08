@@ -73,8 +73,8 @@ jobs:
                   applicationId 'com.example.aigamebot'
                   minSdk 26
                   targetSdk 34
-                  versionCode 4
-                  versionName '0.4.0'
+                  versionCode 5
+                  versionName '0.5.0'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -147,6 +147,7 @@ jobs:
           import android.text.InputType
           import android.view.Gravity
           import android.widget.Button
+          import android.widget.CheckBox
           import android.widget.EditText
           import android.widget.LinearLayout
           import android.widget.ScrollView
@@ -158,6 +159,7 @@ jobs:
           class MainActivity : AppCompatActivity() {
               private lateinit var keyInput: EditText
               private lateinit var taskInput: EditText
+              private lateinit var autoMode: CheckBox
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
@@ -191,6 +193,11 @@ jobs:
                   content.addView(intro)
                   content.addView(keyInput, fieldParams())
                   content.addView(taskInput, fieldParams())
+                  autoMode = CheckBox(this).apply {
+                      text = "Автономный режим до 5 минут (без подтверждения обычных нажатий)"
+                      isChecked = false
+                  }
+                  content.addView(autoMode)
                   content.addView(makeButton("1. Разрешить управление экраном") {
                       startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                   })
@@ -238,7 +245,7 @@ jobs:
                       toast("Заполни ключ и задачу")
                       return
                   }
-                  if (!BotService.startAgent(key, task)) {
+                  if (!BotService.startAgent(key, task, autoMode.isChecked)) {
                       toast("Сначала включи GPT Agent в настройках специальных возможностей")
                   } else {
                       toast("Агент запущен. Для каждого тапа будет отдельное подтверждение")
@@ -313,7 +320,7 @@ jobs:
                   private const val NOTIFICATION_ID = 7301
                   @Volatile private var current: BotService? = null
 
-                  fun startAgent(key: String, task: String): Boolean = current?.begin(key, task) ?: false
+                  fun startAgent(key: String, task: String, autoMode: Boolean): Boolean = current?.begin(key, task, autoMode) ?: false
                   fun stopAgent() { current?.stop() }
                   fun handleAction(action: String?) { current?.onAction(action) }
               }
@@ -335,6 +342,8 @@ jobs:
               private var apiKey = ""
               private var task = ""
               private var running = false
+              private var autoMode = false
+              private var sessionStartedAt = 0L
               private var requests = 0
               private var pendingTap: PendingTap? = null
 
@@ -344,21 +353,35 @@ jobs:
                   createNotificationChannel()
               }
 
-              private fun begin(key: String, newTask: String): Boolean {
+              private fun begin(key: String, newTask: String, autonomous: Boolean): Boolean {
                   if (Build.VERSION.SDK_INT < 30 || key.isBlank() || newTask.isBlank()) return false
                   apiKey = key
                   task = newTask
+                  autoMode = autonomous
                   requests = 0
                   pendingTap = null
+                  sessionStartedAt = System.currentTimeMillis()
                   running = true
-                  handler.removeCallbacks(captureRunnable)
-                  handler.post(captureRunnable)
+                  handler.removeCallbacksAndMessages(null)
+                  notifyUser("GPT Agent запущен", if (autoMode) "Автономный сеанс до 5 минут. Переключись в нужное приложение. Нажми СТОП, чтобы остановить раньше." else "Ручной режим: каждое нажатие нужно подтвердить.", true)
+                  handler.postDelayed(captureRunnable, 12000L)
+                  handler.postDelayed({
+                      if (running) {
+                          stop()
+                          notifyUser("Сеанс завершён", "Лимит 5 минут достигнут.", false)
+                      }
+                  }, 5 * 60 * 1000L)
                   return true
               }
 
               private val captureRunnable = Runnable {
                   if (!running || pendingTap != null) return@Runnable
-                  if (requests >= 20) {
+                  if (autoMode && System.currentTimeMillis() - sessionStartedAt >= 5 * 60 * 1000L) {
+                      stop()
+                      notifyUser("Сеанс завершён", "Лимит 5 минут достигнут.", false)
+                      return@Runnable
+                  }
+                  if (requests >= 40) {
                       stop()
                       notifyUser("Пауза", "Лимит 20 проверок за сеанс достигнут. Запусти агента снова, когда понадобится.", false)
                   } else {
@@ -420,7 +443,8 @@ jobs:
                   val prompt = "Ты помощник по управлению Android. Задача пользователя: $task. " +
                       "Изучи изображение экрана и предложи максимум одно простое нажатие, если оно явно помогает выполнить задачу. " +
                       "Никогда не предлагай нажатия для оплаты, покупок, отправки сообщений, публикации, удаления данных, входа в аккаунт, " +
-                      "ввода паролей, изменения настроек безопасности или подтверждения разрешений. Если не уверен — action=wait. " +
+                      "ввода паролей, изменения настроек безопасности или подтверждения разрешений. Не нажимай рекламные объявления, внешние ссылки или системные диалоги. " +
+                      "Если экран содержит финансовые действия, личные сообщения, учётные записи, разрешения или непонятный риск — action=wait. Если не уверен — action=wait. " +
                       "Верни только JSON: {\"action\":\"tap\" или \"wait\",\"x\":целое,\"y\":целое,\"reason\":\"коротко по-русски\"}. " +
                       "Координаты должны быть в пикселях именно показанного уменьшенного изображения ${imageWidth}x${imageHeight}."
 
@@ -478,11 +502,15 @@ jobs:
                                               action.optString("reason", "Предложенное действие"),
                                               pkg, System.currentTimeMillis()
                                           )
-                                          notifyUser(
-                                              "GPT Agent предлагает касание",
-                                              "Экран: $pkg · x=$x, y=$y. ${pendingTap?.reason ?: ""}",
-                                              true
-                                          )
+                                          if (autoMode && pkg != packageName && pkg != "неизвестное приложение") {
+                                              performTap(pendingTap!!)
+                                          } else {
+                                              notifyUser(
+                                                  "GPT Agent предлагает касание",
+                                                  "Экран: $pkg · x=$x, y=$y. ${pendingTap?.reason ?: ""}",
+                                                  true
+                                              )
+                                          }
                                       } else {
                                           notifyUser("Пропущено действие", "ИИ предложил координаты за пределами экрана.", false)
                                           scheduleNext()
@@ -502,7 +530,10 @@ jobs:
 
               private fun onAction(action: String?) {
                   when (action) {
-                      ACTION_STOP -> stop()
+                      ACTION_STOP -> {
+                          stop()
+                          notifyUser("GPT Agent остановлен", "Сеанс остановлен вручную.", false)
+                      }
                       ACTION_SKIP -> {
                           pendingTap = null
                           NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID)
@@ -520,6 +551,10 @@ jobs:
                       scheduleNext(1000L)
                       return
                   }
+                  performTap(tap)
+              }
+
+              private fun performTap(tap: PendingTap) {
                   pendingTap = null
                   NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID)
                   val path = Path().apply { moveTo(tap.x.toFloat(), tap.y.toFloat()) }
@@ -540,6 +575,7 @@ jobs:
 
               private fun stop() {
                   running = false
+                  autoMode = false
                   pendingTap = null
                   handler.removeCallbacksAndMessages(null)
                   NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID)
@@ -572,9 +608,11 @@ jobs:
                       .setAutoCancel(false)
                       .setPriority(NotificationCompat.PRIORITY_HIGH)
                   if (withActions) {
-                      builder.addAction(android.R.drawable.ic_menu_view, "Подтвердить тап", actionIntent(ACTION_APPROVE, 11))
-                      builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Пропустить", actionIntent(ACTION_SKIP, 12))
-                      builder.addAction(android.R.drawable.ic_media_pause, "Стоп", actionIntent(ACTION_STOP, 13))
+                      if (pendingTap != null && !autoMode) {
+                          builder.addAction(android.R.drawable.ic_menu_view, "Подтвердить тап", actionIntent(ACTION_APPROVE, 11))
+                          builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Пропустить", actionIntent(ACTION_SKIP, 12))
+                      }
+                      builder.addAction(android.R.drawable.ic_media_pause, "СТОП", actionIntent(ACTION_STOP, 13))
                   }
                   try { NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, builder.build()) } catch (_: SecurityException) {}
               }
