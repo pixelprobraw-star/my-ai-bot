@@ -73,8 +73,8 @@ jobs:
                   applicationId 'com.example.aigamebot'
                   minSdk 26
                   targetSdk 34
-                  versionCode 3
-                  versionName '0.3.0'
+                  versionCode 4
+                  versionName '0.4.0'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -404,13 +404,12 @@ jobs:
               private fun analyze(bitmap: Bitmap) {
                   val screenWidth = bitmap.width
                   val screenHeight = bitmap.height
+                  val scale = minOf(1f, 1100f / maxOf(screenWidth, screenHeight))
+                  val imageWidth = (screenWidth * scale).toInt().coerceAtLeast(1)
+                  val imageHeight = (screenHeight * scale).toInt().coerceAtLeast(1)
                   val imageBytes = ByteArrayOutputStream().use { out ->
-                      val scale = minOf(1f, 1100f / maxOf(screenWidth, screenHeight))
                       val scaled = if (scale < 1f) Bitmap.createScaledBitmap(
-                          bitmap,
-                          (screenWidth * scale).toInt().coerceAtLeast(1),
-                          (screenHeight * scale).toInt().coerceAtLeast(1),
-                          true
+                          bitmap, imageWidth, imageHeight, true
                       ) else bitmap
                       scaled.compress(Bitmap.CompressFormat.JPEG, 62, out)
                       if (scaled !== bitmap) scaled.recycle()
@@ -423,7 +422,7 @@ jobs:
                       "Никогда не предлагай нажатия для оплаты, покупок, отправки сообщений, публикации, удаления данных, входа в аккаунт, " +
                       "ввода паролей, изменения настроек безопасности или подтверждения разрешений. Если не уверен — action=wait. " +
                       "Верни только JSON: {\"action\":\"tap\" или \"wait\",\"x\":целое,\"y\":целое,\"reason\":\"коротко по-русски\"}. " +
-                      "Координаты должны быть в пикселях исходного снимка ${screenWidth}x${screenHeight}."
+                      "Координаты должны быть в пикселях именно показанного уменьшенного изображения ${imageWidth}x${imageHeight}."
 
                   val parts = JSONArray()
                       .put(JSONObject().put("text", prompt))
@@ -468,9 +467,11 @@ jobs:
                                   if (first < 0 || last <= first) throw IllegalArgumentException("ИИ не вернул JSON")
                                   val action = JSONObject(modelText.substring(first, last + 1))
                                   if (action.optString("action") == "tap") {
-                                      val x = action.optInt("x", -1)
-                                      val y = action.optInt("y", -1)
-                                      if (x in 0 until screenWidth && y in 0 until screenHeight) {
+                                      val modelX = action.optInt("x", -1)
+                                      val modelY = action.optInt("y", -1)
+                                      val x = (modelX / imageWidth.toFloat() * screenWidth).toInt()
+                                      val y = (modelY / imageHeight.toFloat() * screenHeight).toInt()
+                                      if (modelX in 0 until imageWidth && modelY in 0 until imageHeight) {
                                           val pkg = rootInActiveWindow?.packageName?.toString() ?: "неизвестное приложение"
                                           pendingTap = PendingTap(
                                               x, y, screenWidth, screenHeight,
