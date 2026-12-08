@@ -128,7 +128,7 @@ jobs:
           cat > app/src/main/res/xml/accessibility_service_config.xml <<'XML'
           <?xml version="1.0" encoding="utf-8"?>
           <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowsChanged|typeWindowContentChanged"
               android:accessibilityFeedbackType="feedbackGeneric"
               android:canPerformGestures="true"
               android:canTakeScreenshot="true"
@@ -177,7 +177,7 @@ jobs:
                       gravity = Gravity.CENTER_VERTICAL
                   }
                   val intro = TextView(this).apply {
-                      text = "Помощник анализирует экран и предлагает одно действие. Каждый тап нужно подтвердить отдельной кнопкой в уведомлении."
+                      text = "Помощник сам обнаруживает открытое приложение, анализирует экран и выполняет безопасные действия. В автономном режиме можно выбрать 5 или 10 минут; остановка доступна в уведомлении."
                       textSize = 15f
                       setPadding(0, 10, 0, 18)
                   }
@@ -197,7 +197,7 @@ jobs:
                   content.addView(keyInput, fieldParams())
                   content.addView(taskInput, fieldParams())
                   autoMode = CheckBox(this).apply {
-                      text = "Автономный режим до 5 минут (без подтверждения обычных нажатий)"
+                      text = "Автономный режим (без подтверждения обычных нажатий)"
                       isChecked = false
                   }
                   content.addView(autoMode)
@@ -258,7 +258,7 @@ jobs:
               if (!BotService.startAgent(key, task, autoMode.isChecked, durationMinutes)) {
                       toast("Сначала включи GPT Agent в настройках специальных возможностей")
                   } else {
-                      toast("Агент запущен. Для каждого тапа будет отдельное подтверждение")
+                      toast(if (autoMode.isChecked) "Агент запущен. Открой нужное приложение — он определит его автоматически." else "Агент запущен в ручном режиме.")
                   }
               }
 
@@ -356,6 +356,8 @@ jobs:
               private var sessionStartedAt = 0L
               private var sessionDurationMs = 5 * 60 * 1000L
               private var targetPackage: String? = null
+              @Volatile private var foregroundPackage: String? = null
+              @Volatile private var foregroundPackageAt = 0L
               private var requests = 0
               private var pendingTap: PendingTap? = null
 
@@ -363,6 +365,49 @@ jobs:
                   super.onServiceConnected()
                   current = this
                   createNotificationChannel()
+              }
+
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+                  if (event == null) return
+                  val pkg = event.packageName?.toString() ?: return
+                  if (pkg == packageName || pkg == "com.android.systemui") return
+                  if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                      event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+                      foregroundPackage = pkg
+                      foregroundPackageAt = System.currentTimeMillis()
+                  }
+              }
+
+              private fun detectedForegroundPackage(): String? {
+                  // Prefer the active accessibility window; some full-screen games expose no node tree,
+                  // so fall back to the package reported by window-state accessibility events.
+                  try {
+                      val activeWindowPackage = windows
+                          .firstOrNull { it.isActive }
+                          ?.root
+                          ?.packageName
+                          ?.toString()
+                      if (!activeWindowPackage.isNullOrBlank() &&
+                          activeWindowPackage != packageName &&
+                          activeWindowPackage != "com.android.systemui") {
+                          foregroundPackage = activeWindowPackage
+                          foregroundPackageAt = System.currentTimeMillis()
+                          return activeWindowPackage
+                      }
+                  } catch (_: Exception) { }
+                  try {
+                      val rootPackage = rootInActiveWindow?.packageName?.toString()
+                      if (!rootPackage.isNullOrBlank() &&
+                          rootPackage != packageName &&
+                          rootPackage != "com.android.systemui") {
+                          foregroundPackage = rootPackage
+                          foregroundPackageAt = System.currentTimeMillis()
+                          return rootPackage
+                      }
+                  } catch (_: Exception) { }
+                  val remembered = foregroundPackage
+                  return if (!remembered.isNullOrBlank() &&
+                      System.currentTimeMillis() - foregroundPackageAt < 30000L) remembered else null
               }
 
               private fun begin(key: String, newTask: String, autonomous: Boolean, durationMinutes: Int): Boolean {
@@ -382,7 +427,7 @@ jobs:
                   handler.postDelayed({
                       if (running) {
                           stop()
-                          notifyUser("Сеанс завершён", "Лимит 5 минут достигнут.", false)
+                          notifyUser("Сеанс завершён", "Время автономного режима (${sessionDurationMs / 60000} минут) истекло.", false)
                       }
                   }, sessionDurationMs)
                   return true
@@ -423,15 +468,18 @@ jobs:
                               if (bitmap == null) {
                                   scheduleNext()
                               } else {
-                                  val activePkg = rootInActiveWindow?.packageName?.toString()
+                                  val activePkg = detectedForegroundPackage()
                                   if (autoMode) {
-                                      if (activePkg.isNullOrBlank() || activePkg == packageName) {
+                                      if (activePkg.isNullOrBlank()) {
                                           bitmap.recycle()
-                                          notifyUser("Открой приложение", "Переключись в нужное приложение, затем агент продолжит.", true)
-                                          scheduleNext(2500L)
+                                          notifyUser("Ищу открытое приложение", "Пока не удалось определить активное приложение. Оставь нужную игру на экране — агент повторит проверку автоматически.", true)
+                                          scheduleNext(1800L)
                                           return
                                       }
-                                      if (targetPackage == null) targetPackage = activePkg
+                                      if (targetPackage == null) {
+                                          targetPackage = activePkg
+                                          notifyUser("Приложение найдено", "Работаю в выбранном приложении: $activePkg. Переключение в другое приложение остановит автономный режим.", true)
+                                      }
                                       if (activePkg != targetPackage) {
                                           bitmap.recycle()
                                           stop()
@@ -526,7 +574,7 @@ jobs:
                                       val x = (modelX / imageWidth.toFloat() * screenWidth).toInt()
                                       val y = (modelY / imageHeight.toFloat() * screenHeight).toInt()
                                       if (modelX in 0 until imageWidth && modelY in 0 until imageHeight) {
-                                          val pkg = rootInActiveWindow?.packageName?.toString() ?: "неизвестное приложение"
+                                          val pkg = detectedForegroundPackage() ?: "неизвестное приложение"
                                           pendingTap = PendingTap(
                                               x, y, screenWidth, screenHeight,
                                               action.optString("reason", "Предложенное действие"),
@@ -586,7 +634,7 @@ jobs:
 
               private fun performTap(tap: PendingTap) {
                   if (autoMode) {
-                      val currentPackage = rootInActiveWindow?.packageName?.toString()
+                      val currentPackage = detectedForegroundPackage()
                       if (currentPackage != targetPackage || tap.appPackage != targetPackage) {
                           pendingTap = null
                           stop()
@@ -668,7 +716,6 @@ jobs:
                   )
               }
 
-              override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
               override fun onInterrupt() = stop()
               override fun onDestroy() {
                   stop()
