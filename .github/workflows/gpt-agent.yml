@@ -650,7 +650,7 @@ jobs:
                       .setContentIntent(openApp)
                       .setAutoCancel(false)
                       .setPriority(NotificationCompat.PRIORITY_HIGH)
-                  if (withActions) {
+                  if (withActions || (running && autoMode)) {
                       if (pendingTap != null && !autoMode) {
                           builder.addAction(android.R.drawable.ic_menu_view, "Подтвердить тап", actionIntent(ACTION_APPROVE, 11))
                           builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Пропустить", actionIntent(ACTION_SKIP, 12))
