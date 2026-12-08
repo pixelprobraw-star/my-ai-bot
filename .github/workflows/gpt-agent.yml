@@ -73,8 +73,8 @@ jobs:
                   applicationId 'com.example.aigamebot'
                   minSdk 26
                   targetSdk 34
-                  versionCode 6
-                  versionName '0.6.0'
+                  versionCode 7
+                  versionName '0.7.0'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -437,7 +437,7 @@ jobs:
                   if (!running || pendingTap != null) return@Runnable
                   if (autoMode && System.currentTimeMillis() - sessionStartedAt >= sessionDurationMs) {
                       stop()
-                      notifyUser("Сеанс завершён", "Лимит 5 минут достигнут.", false)
+                      notifyUser("Сеанс завершён", "Время сеанса (${sessionDurationMs / 60000} минут) истекло.", false)
                       return@Runnable
                   }
                   if (requests >= 80) {
