@@ -569,7 +569,9 @@ jobs:
                                   val last = modelText.lastIndexOf('}')
                                   if (first < 0 || last <= first) throw IllegalArgumentException("ИИ не вернул JSON")
                                   val action = JSONObject(modelText.substring(first, last + 1))
-                                  if (action.optString("action") == "tap") {
+                                  val decision = action.optString("action", "wait").lowercase()
+                                  val reason = action.optString("reason", "ИИ не указал причину")
+                                  if (decision == "tap") {
                                       val modelX = action.optInt("x", -1)
                                       val modelY = action.optInt("y", -1)
                                       val x = (modelX / imageWidth.toFloat() * screenWidth).toInt()
@@ -578,24 +580,28 @@ jobs:
                                           val pkg = detectedForegroundPackage() ?: "неизвестное приложение"
                                           pendingTap = PendingTap(
                                               x, y, screenWidth, screenHeight,
-                                              action.optString("reason", "Предложенное действие"),
-                                              pkg, System.currentTimeMillis()
+                                              reason, pkg, System.currentTimeMillis()
                                           )
+                                          val diagnostic = "Решение: TAP · причина: $reason · " +
+                                              "координаты ИИ: $modelX,$modelY из $imageWidth×$imageHeight · " +
+                                              "координаты экрана: $x,$y из $screenWidth×$screenHeight · " +
+                                              "приложение: $pkg · проверка №$requests"
                                           if (autoMode && pkg == targetPackage && pkg != packageName) {
+                                              notifyUser("ИИ выбрал касание", diagnostic, true)
                                               performTap(pendingTap!!)
                                           } else {
-                                              notifyUser(
-                                                  "GPT Agent предлагает касание",
-                                                  "Экран: $pkg · x=$x, y=$y. ${pendingTap?.reason ?: ""}",
-                                                  true
-                                              )
+                                              notifyUser("GPT Agent предлагает касание", diagnostic, true)
                                           }
                                       } else {
-                                          notifyUser("Пропущено действие", "ИИ предложил координаты за пределами экрана.", false)
+                                          notifyUser("Решение ИИ: TAP отклонено", "Координаты вне изображения: $modelX,$modelY; размер изображения $imageWidth×$imageHeight. Причина ИИ: $reason", false)
                                           scheduleNext()
                                       }
                                   } else {
-                                      notifyUser("Проверка экрана", action.optString("reason", "Пока нажимать ничего не нужно."), false)
+                                      notifyUser(
+                                          "Решение ИИ: WAIT · проверка №$requests",
+                                          "Причина: $reason · приложение: ${detectedForegroundPackage() ?: "не определено"} · следующий анализ через 7 секунд.",
+                                          false
+                                      )
                                       scheduleNext(7000L)
                                   }
                               } catch (e: Exception) {
