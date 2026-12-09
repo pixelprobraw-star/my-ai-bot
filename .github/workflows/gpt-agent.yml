@@ -337,8 +337,12 @@ jobs:
               }
 
               private data class PendingTap(
+                  val action: String,
                   val x: Int,
                   val y: Int,
+                  val endX: Int,
+                  val endY: Int,
+                  val text: String,
                   val width: Int,
                   val height: Int,
                   val reason: String,
@@ -520,12 +524,14 @@ jobs:
                   bitmap.recycle()
                   val base64 = Base64.encodeToString(imageBytes, Base64.NO_WRAP)
                   val prompt = "Ты помощник по управлению Android. Задача пользователя: $task. " +
-                      "Изучи изображение экрана и предложи максимум одно простое нажатие, если оно явно помогает выполнить задачу. " +
-                      "Никогда не предлагай нажатия для оплаты, покупок, отправки сообщений, публикации, удаления данных, входа в аккаунт, " +
-                      "ввода паролей, изменения настроек безопасности или подтверждения разрешений. Не нажимай рекламные объявления, внешние ссылки или системные диалоги. " +
-                      "Если экран содержит финансовые действия, личные сообщения, учётные записи, разрешения или непонятный риск — action=wait. Если не уверен — action=wait. " +
-                      "Верни только JSON: {\"action\":\"tap\" или \"wait\",\"x\":целое,\"y\":целое,\"reason\":\"коротко по-русски\"}. " +
-                      "Координаты должны быть в пикселях именно показанного уменьшенного изображения ${imageWidth}x${imageHeight}."
+                      "Изучи экран и предложи одно конкретное безопасное действие, которое продвигает задачу. " +
+                      "Для нажатия используй tap; для прокрутки ленты или страницы swipe; для ввода текста только в уже выбранное обычное поле type. " +
+                      "Не отвечай wait только потому, что задача состоит из нескольких шагов: выполняй следующий очевидный шаг и анализируй новый экран. " +
+                      "Запрещены покупки, оплата, отправка сообщений, публикации, удаление, вход, пароли, разрешения, настройки безопасности и подтверждение заказов. " +
+                      "Не нажимай рекламу и не отправляй/публикуй данные. Если нужный элемент не виден или действие неоднозначно — wait. " +
+                      "Верни JSON: {\\"action\\":\\"tap|swipe|type|wait\\",\\"x\\":целое,\\"y\\":целое,\\"x2\\":целое,\\"y2\\":целое,\\"text\\":\\"текст\\",\\"reason\\":\\"коротко по-русски\\"}. " +
+                      "Для swipe укажи начало x,y и конец x2,y2. Для type — только текст, прямо указанный пользователем. " +
+                      "Координаты — пиксели уменьшенного изображения ${imageWidth}x${imageHeight}."
 
                   val parts = JSONArray()
                       .put(JSONObject().put("text", prompt))
@@ -571,29 +577,34 @@ jobs:
                                   val action = JSONObject(modelText.substring(first, last + 1))
                                   val decision = action.optString("action", "wait").lowercase()
                                   val reason = action.optString("reason", "ИИ не указал причину")
-                                  if (decision == "tap") {
+                                  if (decision == "tap" || decision == "swipe" || decision == "type") {
                                       val modelX = action.optInt("x", -1)
                                       val modelY = action.optInt("y", -1)
-                                      val x = (modelX / imageWidth.toFloat() * screenWidth).toInt()
-                                      val y = (modelY / imageHeight.toFloat() * screenHeight).toInt()
-                                      if (modelX in 0 until imageWidth && modelY in 0 until imageHeight) {
+                                      val modelX2 = action.optInt("x2", modelX)
+                                      val modelY2 = action.optInt("y2", modelY)
+                                      val validStart = modelX in 0 until imageWidth && modelY in 0 until imageHeight
+                                      val validEnd = decision != "swipe" || (modelX2 in 0 until imageWidth && modelY2 in 0 until imageHeight)
+                                      if (decision == "type" || (validStart && validEnd)) {
                                           val pkg = detectedForegroundPackage() ?: "неизвестное приложение"
-                                          pendingTap = PendingTap(
-                                              x, y, screenWidth, screenHeight,
-                                              reason, pkg, System.currentTimeMillis()
+                                          val actionData = PendingTap(
+                                              decision,
+                                              (modelX / imageWidth.toFloat() * screenWidth).toInt(),
+                                              (modelY / imageHeight.toFloat() * screenHeight).toInt(),
+                                              (modelX2 / imageWidth.toFloat() * screenWidth).toInt(),
+                                              (modelY2 / imageHeight.toFloat() * screenHeight).toInt(),
+                                              action.optString("text", ""),
+                                              screenWidth, screenHeight, reason, pkg, System.currentTimeMillis()
                                           )
-                                          val diagnostic = "Решение: TAP · причина: $reason · " +
-                                              "координаты ИИ: $modelX,$modelY из $imageWidth×$imageHeight · " +
-                                              "координаты экрана: $x,$y из $screenWidth×$screenHeight · " +
-                                              "приложение: $pkg · проверка №$requests"
+                                          pendingTap = actionData
+                                          val diagnostic = "Действие: ${decision.uppercase()} · причина: $reason · приложение: $pkg · проверка №$requests"
                                           if (autoMode && pkg == targetPackage && pkg != packageName) {
-                                              notifyUser("ИИ выбрал касание", diagnostic, true)
-                                              performTap(pendingTap!!)
+                                              notifyUser("ИИ выбрал действие", diagnostic, true)
+                                              performTap(actionData)
                                           } else {
-                                              notifyUser("GPT Agent предлагает касание", diagnostic, true)
+                                              notifyUser("GPT Agent предлагает действие", diagnostic, true)
                                           }
                                       } else {
-                                          notifyUser("Решение ИИ: TAP отклонено", "Координаты вне изображения: $modelX,$modelY; размер изображения $imageWidth×$imageHeight. Причина ИИ: $reason", false)
+                                          notifyUser("Действие отклонено", "Координаты за пределами изображения. Причина: $reason", false)
                                           scheduleNext()
                                       }
                                   } else {
@@ -645,28 +656,50 @@ jobs:
                       if (currentPackage != targetPackage || tap.appPackage != targetPackage) {
                           pendingTap = null
                           stop()
-                          notifyUser("Касание отменено", "Активное приложение изменилось. Для безопасности агент остановлен.", false)
+                          notifyUser("Действие отменено", "Активное приложение изменилось. Для безопасности агент остановлен.", false)
                           return
                       }
                   }
                   pendingTap = null
                   NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID)
-                  val path = Path().apply { moveTo(tap.x.toFloat(), tap.y.toFloat()) }
+
+                  if (tap.action == "type") {
+                      val node = try { rootInActiveWindow?.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT) } catch (_: Exception) { null }
+                      if (node == null || !node.isEditable || tap.text.isBlank()) {
+                          notifyUser("Не удалось ввести текст", "Не найдено активное обычное текстовое поле. Выбери поле вручную и повтори.", false)
+                          scheduleNext(5000L)
+                          return
+                      }
+                      val args = android.os.Bundle().apply {
+                          putCharSequence(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, tap.text)
+                      }
+                      val ok = try { node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, args) } catch (_: Exception) { false }
+                      node.recycle()
+                      notifyUser(if (ok) "Текст введён" else "Поле не приняло текст", if (ok) "Текст передан в активное поле. Проверь ячейку." else "Приложение не поддержало ввод через специальные возможности.", false)
+                      scheduleNext(2500L)
+                      return
+                  }
+
+                  val path = Path().apply {
+                      moveTo(tap.x.toFloat(), tap.y.toFloat())
+                      if (tap.action == "swipe") lineTo(tap.endX.toFloat(), tap.endY.toFloat())
+                  }
+                  val duration = if (tap.action == "swipe") 420L else 100L
                   val gesture = GestureDescription.Builder()
-                      .addStroke(GestureDescription.StrokeDescription(path, 0, 100))
+                      .addStroke(GestureDescription.StrokeDescription(path, 0, duration))
                       .build()
                   val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
                       override fun onCompleted(gestureDescription: GestureDescription?) {
-                          notifyUser("Касание отправлено", "Android принял жест. Проверяю экран дальше.", false)
-                          scheduleNext(1200L)
+                          notifyUser(if (tap.action == "swipe") "Прокрутка отправлена" else "Касание отправлено", "Android принял жест. Проверяю экран дальше.", false)
+                          scheduleNext(1500L)
                       }
                       override fun onCancelled(gestureDescription: GestureDescription?) {
-                          notifyUser("Касание не выполнено", "Android отменил жест. Проверь разрешение специальных возможностей.", false)
+                          notifyUser("Жест не выполнен", "Android отменил действие. Проверь разрешение специальных возможностей.", false)
                           scheduleNext(4000L)
                       }
                   }, null)
                   if (!accepted) {
-                      notifyUser("Android не принял касание", "Жест не отправлен. Проверь, включена ли служба GPT Agent.", false)
+                      notifyUser("Android не принял жест", "Жест не отправлен. Проверь, включена ли служба GPT Agent.", false)
                       scheduleNext(4000L)
                   }
               }
