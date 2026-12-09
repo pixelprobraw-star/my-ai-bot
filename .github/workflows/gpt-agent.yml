@@ -130,7 +130,8 @@ jobs:
           <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
               android:accessibilityEventTypes="typeWindowStateChanged|typeWindowsChanged|typeWindowContentChanged"
               android:accessibilityFeedbackType="feedbackGeneric"
-              android:accessibilityFlags="flagRetrieveInteractiveWindows"
+              android:accessibilityFlags="flagRetrieveInteractiveWindows|flagReportViewIds"
+              android:canRetrieveWindowContent="true"
               android:canPerformGestures="true"
               android:canTakeScreenshot="true"
               android:notificationTimeout="100" />
@@ -198,8 +199,8 @@ jobs:
                   content.addView(keyInput, fieldParams())
                   content.addView(taskInput, fieldParams())
                   autoMode = CheckBox(this).apply {
-                      text = "Автономный режим (без подтверждения обычных нажатий)"
-                      isChecked = false
+                      text = "Автономный режим (сам нажимает обычные кнопки) — включён"
+                      isChecked = true
                   }
                   content.addView(autoMode)
                   content.addView(TextView(this).apply { text = "Длительность автономного режима"; textSize = 14f })
@@ -524,7 +525,8 @@ jobs:
                   bitmap.recycle()
                   val base64 = Base64.encodeToString(imageBytes, Base64.NO_WRAP)
                   val prompt = "Ты помощник по управлению Android. Задача пользователя: $task. " +
-                      "Изучи экран и предложи одно конкретное безопасное действие, которое продвигает задачу. " +
+                      "Изучи экран и выбери одно конкретное безопасное действие, которое продвигает задачу. " +
+                      "Если на экране явно видна кнопка, нужная для задачи, обязательно нажми её через tap, не отвечай wait. " +
                       "Для нажатия используй tap; для прокрутки ленты или страницы swipe; для ввода текста только в уже выбранное обычное поле type. " +
                       "Не отвечай wait только потому, что задача состоит из нескольких шагов: выполняй следующий очевидный шаг и анализируй новый экран. " +
                       "Запрещены покупки, оплата, отправка сообщений, публикации, удаление, вход, пароли, разрешения, настройки безопасности и подтверждение заказов. " +
